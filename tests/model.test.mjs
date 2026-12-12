@@ -428,3 +428,8 @@ test("under Review, failing pull requests come last", () => {
   assert.deepEqual(m.sections(prs, "", "review").map((s) => s.id), ["running", "passing", "failing"]);
   assert.deepEqual(m.sections(prs, "", "all").map((s) => s.id), ["failing", "running", "passing"]);
 });
+
+test("repository tabs keep a GitLab project's whole path", () => {
+  const repos = m.reposOf([{ repo: "master/k8s/selftest-metrics" }, { repo: "platform-2-0/argocd-environments" }, { repo: "Platform-2-0/argocd-environments" }]);
+  assert.deepEqual(repos, ["platform-2-0/argocd-environments", "master/k8s/selftest-metrics"]);
+});

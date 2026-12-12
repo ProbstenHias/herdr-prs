@@ -80,7 +80,10 @@ export function shortName(repo, all = []) {
  *  a sidebar that lists yours, which come and go with the pull requests. */
 export function reposOf(prs) {
   const key = (repo) => repo.toLowerCase().split("/").reverse().join("/");
-  return uniqueRepos(prs.map((p) => p.repo)).sort((a, b) => key(a).localeCompare(key(b)));
+  // Not uniqueRepos: a GitLab project path has more than two parts, and these come from the forge itself.
+  const seen = new Map();
+  for (const { repo } of prs) if (repo && !seen.has(repo.toLowerCase())) seen.set(repo.toLowerCase(), repo);
+  return [...seen.values()].sort((a, b) => key(a).localeCompare(key(b)));
 }
 
 // No activity for this long and a pull request is stale; opened this recently and it's new.
