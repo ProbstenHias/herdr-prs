@@ -812,7 +812,7 @@ export default class PullRequests extends View {
     const checks = pr.checks.filter((c) => c.state !== "skip" || showSkipped);
     const footer = h_flex().min_w(0).gap(2).pt(2).items_center()
       .child(this.textLink(t, `pr-link-${pr.id}`, `Open on ${FORGE_NAME[forgeOf(pr)]}`, (cx) => this.visit(pr.url, cx)))
-      .when(pr.checks.length > 0, (el) => el.child(this.textLink(t, `checks-link-${pr.id}`, "All checks", (cx) => this.visit(`${pr.url}/checks`, cx))))
+      .when(pr.checks.length > 0, (el) => el.child(this.textLink(t, `checks-link-${pr.id}`, "All checks", (cx) => this.visit(`${pr.url}/${forgeOf(pr) === "gitlab" ? "pipelines" : "checks"}`, cx))))
       .when(pr.counts.skip > 0, (el) => el.child(this.textLink(t, `skipped-${pr.id}`,
         showSkipped ? "Hide skipped" : `${pr.counts.skip} skipped`, (cx) => this.toggle(this.skipped, pr.id, cx))));
     return v_flex().id(`details-${pr.id}`).flex_none().min_w(0).pl(28).pr(4).pb(8).gap(1)
