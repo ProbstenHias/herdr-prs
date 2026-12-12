@@ -9,7 +9,7 @@ import {
   parseRepo, uniqueRepos, sameRepo, repoKey, configured, shortName, inScope, repoCounts, problems,
   chosenMode, withTeams, modeKey, teamsKey, INTRO_KEY, reposOf,
   BATCH, PARALLEL, findArgs, detailsArgs, parseFound, parseDetails, yours, chunks, pool, tooSlow, cutOff, paced,
-  FORGES, forgeOf, ofForge, gitlabArgs, parseGitLab,
+  FORGES, forgeOf, ofForge, isUpdate, UPDATES, ofUpdates, gitlabArgs, parseGitLab,
 } from "./model.js";
 import { hasBlock, isHidden, hideTargets, showTargets } from "./sidebar.js";
 
@@ -93,6 +93,8 @@ export default class PullRequests extends View {
     this.filter = store.get("filter", FILTERS[0][0]);
     if (!FILTERS.some(([id]) => id === this.filter)) this.filter = FILTERS[0][0];
     this.forge = store.get("forge", "all");
+    this.updates = store.get("updates", "all");
+    if (!UPDATES.some(([id]) => id === this.updates)) this.updates = "all";
     if (!FORGES.some(([id]) => id === this.forge)) this.forge = "all";
     // "all", or the one repository the list is narrowed to.
     this.scope = store.get("scope", "all");
@@ -159,8 +161,8 @@ export default class PullRequests extends View {
   shownRepos() {
     if (this.mode() === "repos") return this.repos();
     const lists = this.sources().map((s) => this.lists.get(s));
-    if (this.derived?.forge !== this.forge || this.derived.lists.some((l, i) => l !== lists[i]) || this.derived.lists.length !== lists.length)
-      this.derived = { lists, forge: this.forge, repos: reposOf(ofForge(lists.flatMap((l) => l ?? []), this.forge)) };
+    if (this.derived?.forge !== this.forge || this.derived.updates !== this.updates || this.derived.lists.some((l, i) => l !== lists[i]) || this.derived.lists.length !== lists.length)
+      this.derived = { lists, forge: this.forge, updates: this.updates, repos: reposOf(this.visible) };
     return this.derived.repos;
   }
 
@@ -223,7 +225,7 @@ export default class PullRequests extends View {
 
   // The pull requests of the chosen forge.
   get visible() {
-    return ofForge(this.prs ?? [], this.forge);
+    return ofUpdates(ofForge(this.prs ?? [], this.forge), this.updates);
   }
 
   get error() {
@@ -568,19 +570,31 @@ export default class PullRequests extends View {
     cx.notify();
   }
 
-  // GitHub or GitLab, when the sidebar lists both: the same chips as the filters.
+  chooseUpdates(updates, cx) {
+    this.updates = updates;
+    store.set("updates", updates);
+    this.setScope("all");
+    cx.notify();
+  }
+
+  // Forge and dependency-update chips, the same as the filters: GitHub or GitLab, and with,
+  // without or only the Renovate, Dependabot and Mend pull requests.
   forgeChips(t) {
     const prs = this.prs ?? [];
-    return h_flex().h(28).flex_none().min_w(0).px(10).gap(3).items_center().overflow_hidden()
-      .children(FORGES.map(([id, label]) => {
-        const on = this.forge === id;
-        return h_flex().id(`forge-${id}`).flex_none().h(22).px(7).gap(5).rounded(6).items_center()
-          .role("button").aria_selected(on).accessibility_label(label)
-          .cursor_pointer().text_size(10.5).text_color(on ? t.foreground : t.muted)
-          .when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => s.bg(t.hover)))
-          .on_click((_e, cx) => this.chooseForge(id, cx)).child(label)
-          .child(div().text_size(10).font_medium().text_color(t.dim).child(String(ofForge(prs, id).length)));
-      }));
+    const chip = (id, label, on, n, action) => h_flex().id(id).flex_none().h(22).px(7).gap(5).rounded(6).items_center()
+      .role("button").aria_selected(on).accessibility_label(`${label}: ${n}`)
+      .cursor_pointer().text_size(10.5).text_color(on ? t.foreground : t.muted)
+      .when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => s.bg(t.hover)))
+      .on_click((_e, cx) => action(cx)).child(label)
+      .child(div().text_size(10).font_medium().text_color(t.dim).child(String(n)));
+    const row = (id, chips) => h_flex().id(id).h(26).flex_none().min_w(0).px(10).gap(3).items_center().overflow_hidden().children(chips);
+    const byUpdates = ofUpdates(prs, this.updates);
+    const byForge = ofForge(prs, this.forge);
+    return v_flex().flex_none()
+      .when(this.gitlabHosts().length > 0, (el) => el.child(row("forges", FORGES.map(([id, label]) =>
+        chip(`forge-${id}`, label, this.forge === id, ofForge(byUpdates, id).length, (cx) => this.chooseForge(id, cx))))))
+      .child(row("updates", UPDATES.map(([id, label]) => chip(`updates-${id}`, label, this.updates === id, ofUpdates(byForge, id).length,
+        (cx) => this.chooseUpdates(id, cx))).map((el, i) => i === 0 ? el.tooltip("Renovate, Dependabot and Mend pull requests included") : el)));
   }
 
   clearSearch(cx) {
@@ -1111,7 +1125,7 @@ export default class PullRequests extends View {
       .when(repos.length > 1, (el) => el.child(this.repoTabs(t, repos, all)))
       .when(this.showIntro(), (el) => el.child(this.intro(t)))
       .child(this.search(t))
-      .when(me && this.gitlabHosts().length > 0, (el) => el.child(this.forgeChips(t)))
+      .when(me, (el) => el.child(this.forgeChips(t)))
       .child(this.chips(t, counts(scoped)))
       .when(Boolean(this.error), (el) => el.child(this.banner(t)))
       .child(v_flex().id("pr-list").flex_1().min_h(0).px(6).pt(2).pb(12).overflow_y_scrollbar().track_scroll(this.scroll)

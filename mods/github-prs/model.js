@@ -114,6 +114,13 @@ export const VIEWS = new Set(["all", "ready"]);
 // Which forge's pull requests show: a second choice beside the filters, kept the same way.
 export const FORGES = [["all", "All"], ["github", "GitHub"], ["gitlab", "GitLab"]];
 export const forgeOf = (pr) => pr.forge || "github";
+// Dependency updates from Renovate, Dependabot or Mend (WhiteSource): the bot is the author, or
+// its branch prefix gives it away (a self-hosted bot runs under any account name).
+const UPDATER = /renovate|dependabot|^mend[-_]|whitesource/i;
+export const isUpdate = (pr) => UPDATER.test(pr.author) || /^(renovate|dependabot|whitesource)[/-]/i.test(pr.branch);
+// Which pull requests show by that: every one, none of the updates, or only the updates.
+export const UPDATES = [["all", "With updates"], ["hide", "No updates"], ["only", "Only updates"]];
+export const ofUpdates = (prs, mode) => (mode === "hide" ? prs.filter((p) => !isUpdate(p)) : mode === "only" ? prs.filter(isUpdate) : prs);
 export const ofForge = (prs, forge) => (!forge || forge === "all" ? prs : prs.filter((p) => forgeOf(p) === forge));
 
 const SEVERITY = { fail: 0, running: 1, pass: 2, skip: 3 };

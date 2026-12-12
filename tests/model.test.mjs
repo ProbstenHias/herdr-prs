@@ -408,3 +408,13 @@ test("a GitLab merge request reads like a pull request, with its jobs as checks"
   assert.deepEqual(m.ofForge([mine, { forge: undefined }], "github"), [{ forge: undefined }]);
   assert.throws(() => m.parseGitLab(JSON.stringify({ errors: [{ message: "401 Unauthorized" }] }), "gl.example"), /401/);
 });
+
+test("dependency updates are told apart by author or branch, and can be hidden or picked alone", () => {
+  const p = (author, branch) => ({ author, branch });
+  const prs = [p("platform-2.0-renovate", "renovate/redis"), p("dependabot[bot]", "x"), p("ana", "dependabot/npm/foo"),
+    p("mend-bolt-for-github[bot]", "whitesource-remediate/x"), p("ana", "feat/menu")];
+  assert.deepEqual(prs.map(m.isUpdate), [true, true, true, true, false]);
+  assert.equal(m.ofUpdates(prs, "hide").length, 1);
+  assert.equal(m.ofUpdates(prs, "only").length, 4);
+  assert.equal(m.ofUpdates(prs, "all").length, 5);
+});
