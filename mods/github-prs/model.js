@@ -363,7 +363,7 @@ export function yours(found, details, teams = false) {
 
 // GitLab: your merge requests and the ones asking for your review, in one call through glab.
 const GL_MR = `iid title webUrl draft createdAt updatedAt sourceBranch targetBranch approved conflicts
-  detailedMergeStatus autoMergeEnabled author { username } reviewers { nodes { username } }
+  detailedMergeStatus autoMergeEnabled author { username } reviewers { nodes { username mergeRequestInteraction { reviewState } } }
   diffStatsSummary { additions deletions fileCount } project { fullPath }
   headPipeline { jobs(first: 100, retried: false) { nodes { name status allowFailure webPath startedAt finishedAt stage { name } } } }`;
 export const GL_FIND = `query { currentUser { username
@@ -402,7 +402,13 @@ export function fromGitLab(mr, origin) {
   };
 }
 
-/** Your merge requests from glab's answer, each once, yours first, marked as GitLab's. Throws
+// Your review on GitLab is done once you approved, asked for changes or commented as a review.
+// A new push resets an approval to UNAPPROVED, which asks for you again.
+const REVIEWED = new Set(["APPROVED", "REQUESTED_CHANGES", "REVIEWED"]);
+const reviewedBy = (mr, me) => (mr.reviewers?.nodes ?? []).some((r) => r?.username === me && REVIEWED.has(r.mergeRequestInteraction?.reviewState));
+
+/** Your merge requests from glab's answer, each once, yours first, marked as GitLab's. Review
+ *  requests you already answered are left out, as GitHub ends a request once you review. Throws
  *  when the answer has none of the lists. */
 export function parseGitLab(stdout, host) {
   const body = json(stdout);
@@ -411,7 +417,7 @@ export function parseGitLab(stdout, host) {
   const out = new Map();
   for (const [key, asked] of [["mine", ""], ["asked", "you"]]) {
     for (const mr of me[key]?.nodes ?? []) {
-      if (!mr?.project?.fullPath || out.has(mr.webUrl)) continue;
+      if (!mr?.project?.fullPath || out.has(mr.webUrl) || (asked && reviewedBy(mr, me.username))) continue;
       out.set(mr.webUrl, { ...pullRequest(fromGitLab(mr, `https://${host}`), me.username, mr.project.fullPath, asked), id: `${host}/${mr.project.fullPath}!${mr.iid}`, forge: "gitlab" });
     }
   }

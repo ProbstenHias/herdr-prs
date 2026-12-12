@@ -394,9 +394,12 @@ test("a GitLab merge request reads like a pull request, with its jobs as checks"
   });
   const body = { data: { currentUser: { username: "me",
     mine: { nodes: [mr(1, "me", [job("lint", "SUCCESS"), job("flaky", "FAILED", { allowFailure: true })])] },
-    asked: { nodes: [mr(2, "bob", [job("build", "RUNNING")]), mr(1, "me", [])] } } } };
-  const [mine, asked, ...rest] = m.parseGitLab(JSON.stringify(body), "gl.example");
-  assert.equal(rest.length, 0, "a merge request found twice shows once");
+    asked: { nodes: [mr(2, "bob", [job("build", "RUNNING")]), mr(1, "me", []),
+      mr(3, "bob", [], { reviewers: { nodes: [{ username: "me", mergeRequestInteraction: { reviewState: "APPROVED" } }] } }),
+      mr(4, "bob", [], { reviewers: { nodes: [{ username: "me", mergeRequestInteraction: { reviewState: "UNAPPROVED" } }] } })] } } } };
+  const [mine, asked, reset, ...rest] = m.parseGitLab(JSON.stringify(body), "gl.example");
+  assert.equal(rest.length, 0, "a merge request found twice shows once, and one you approved not at all");
+  assert.equal(reset.number, 4, "an approval reset by a new push asks for you again");
   assert.equal(mine.forge, "gitlab");
   assert.equal(mine.mine, true);
   assert.equal(mine.state, "passing", "a job allowed to fail doesn't fail the merge request");
