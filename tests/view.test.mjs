@@ -362,7 +362,9 @@ test("the Ready to review chip leaves drafts out, keeps folds, and is remembered
   assert.equal(h.storage.data.filter, JSON.stringify("ready"));
   assert.equal(find(root, "filter-ready").props.accessibility_label, "Ready to review: 1 pull request");
   find(root, "filter-drafts").props.on_click(null, h.cx);
-  assert.ok(find(h.view.render(), "pr-o/r#8"), "the Drafts chip shows them");
+  assert.equal(find(h.view.render(), "pr-o/r#8"), null, "the Drafts chip keeps the fold");
+  find(h.view.render(), "section-none").props.on_click(null, h.cx);
+  assert.ok(find(h.view.render(), "pr-o/r#8"), "unfolded, the Drafts chip shows them");
   // A new sidebar starts on Ready to review; one that chose a chip starts on it.
   for (const stored of [{}, { filter: JSON.stringify("ready") }]) {
     const again = setup({ list: [LIST[1]], stored });

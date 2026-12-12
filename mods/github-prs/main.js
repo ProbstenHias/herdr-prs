@@ -551,9 +551,9 @@ export default class PullRequests extends View {
     cx.notify();
   }
 
-  // Search and filters reveal what they match, even inside folded sections.
+  // A search reveals what it matches, even inside folded sections; filters keep folds.
   isOpen(id) {
-    return !this.folded.has(id) || Boolean(this.query.trim()) || !VIEWS.has(this.filter);
+    return !this.folded.has(id) || Boolean(this.query.trim());
   }
 
   chooseFilter(filter, cx) {
