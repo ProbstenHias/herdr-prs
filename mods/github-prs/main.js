@@ -302,7 +302,7 @@ export default class PullRequests extends View {
       if (this.hidden()) this.paused = true;
       else this.pending = cx.timer.after(delay, (cx) => this.refresh(cx));
       cx.notify();
-      await this.loadAvatars(cx);
+      if (this.showAvatars()) await this.loadAvatars(cx);
     });
   }
 
@@ -488,6 +488,11 @@ export default class PullRequests extends View {
       this.suggesting = false;
       cx.notify();
     });
+  }
+
+  // The layout's `avatars: false` prop leaves authors' pictures out of the rows.
+  showAvatars() {
+    return this.layoutProps().avatars !== false;
   }
 
   // Each author's picture, downloaded once and kept for later sessions.
@@ -677,7 +682,7 @@ export default class PullRequests extends View {
     const max = this.squares();
     const strip = pr.checks.length ? Math.min(pr.checks.length, max) * (SQUARE + SQUARE_GAP) + (pr.checks.length > max ? 16 : 0) : 0;
     // List padding, row padding, state mark, avatar and gaps.
-    let room = this.width - 12 - 14 - 23 - 21 - strip - 8 - est(big.label);
+    let room = this.width - 12 - 14 - 23 - (this.showAvatars() ? 21 : 0) - strip - 8 - est(big.label);
     const shown = [];
     for (const [i, tag] of all.entries()) {
       const reserve = i < all.length - 1 ? est("+9") : 0;
@@ -775,7 +780,7 @@ export default class PullRequests extends View {
           .when(hovered, (el) => el.child(link))
           .when(!hovered && Boolean(pr.updated), (el) => el.child(div().flex_none().text_size(10.5).text_color(stale ? t.working : t.dim).child(duration(now - pr.updated)))))
         .child(h_flex().h(16).min_w(0).gap(5).items_center()
-          .child(this.avatar(t, pr))
+          .when(this.showAvatars(), (el) => el.child(this.avatar(t, pr)))
           .child(h_flex().flex_1().min_w(0).gap(5).items_center().overflow_hidden().children(this.tagPills(t, pr, now)))
           .when(pr.checks.length > 0, (el) => el.child(this.checkStrip(t, pr)))));
   }
