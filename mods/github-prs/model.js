@@ -111,6 +111,10 @@ export const FILTERS = [["ready", "Ready to review"], ["all", "All"], ["mine", "
 // Filters that are a way of looking at the whole list rather than a search: they leave folded
 // sections folded, and the sidebar remembers them like any other choice.
 export const VIEWS = new Set(["all", "ready"]);
+// Which forge's pull requests show: a second choice beside the filters, kept the same way.
+export const FORGES = [["all", "All"], ["github", "GitHub"], ["gitlab", "GitLab"]];
+export const forgeOf = (pr) => pr.forge || "github";
+export const ofForge = (prs, forge) => (!forge || forge === "all" ? prs : prs.filter((p) => forgeOf(p) === forge));
 
 const SEVERITY = { fail: 0, running: 1, pass: 2, skip: 3 };
 const QUIET = new Set(["SKIPPED", "NEUTRAL", "STALE"]);
@@ -345,6 +349,63 @@ export function yours(found, details, teams = false) {
     for (const id of found[key]) {
       const node = details.get(id);
       if (node && !out.has(id)) out.set(id, pullRequest(fromGraphQL(node), found.viewer, node.repository.nameWithOwner, asked));
+    }
+  }
+  return [...out.values()];
+}
+
+// GitLab: your merge requests and the ones asking for your review, in one call through glab.
+const GL_MR = `iid title webUrl draft createdAt updatedAt sourceBranch targetBranch approved conflicts
+  detailedMergeStatus autoMergeEnabled author { username } reviewers { nodes { username } }
+  diffStatsSummary { additions deletions fileCount } project { fullPath }
+  headPipeline { jobs(first: 100, retried: false) { nodes { name status allowFailure webPath startedAt finishedAt stage { name } } } }`;
+export const GL_FIND = `query { currentUser { username
+  mine: authoredMergeRequests(state: opened, first: 100) { nodes { ${GL_MR} } }
+  asked: reviewRequestedMergeRequests(state: opened, first: 100) { nodes { ${GL_MR} } }
+} }`;
+export const gitlabArgs = (host) => ["api", "graphql", "--hostname", host, "-f", `query=${GL_FIND}`];
+
+const GL_RUNNING = new Set(["CREATED", "WAITING_FOR_RESOURCE", "PREPARING", "PENDING", "RUNNING", "SCHEDULED", "CANCELING"]);
+const GL_CONCLUSION = { SUCCESS: "SUCCESS", FAILED: "FAILURE", CANCELED: "CANCELLED", SKIPPED: "SKIPPED", MANUAL: "SKIPPED" };
+const GL_MERGE = { MERGEABLE: "CLEAN", NEED_REBASE: "BEHIND", CONFLICT: "DIRTY", DRAFT_STATUS: "DRAFT" };
+
+/** A GitLab job as a GitHub check run: the stage stands in for the workflow, and a failure that
+ *  is allowed to fail counts as neutral, as GitLab shows it. */
+function fromJob(job, origin) {
+  const running = GL_RUNNING.has(job.status);
+  const conclusion = job.status === "FAILED" && job.allowFailure ? "NEUTRAL" : GL_CONCLUSION[job.status] ?? job.status;
+  return { __typename: "CheckRun", name: job.name, workflowName: job.stage?.name ?? "", status: running ? job.status : "COMPLETED",
+    conclusion: running ? "" : conclusion, startedAt: job.startedAt, completedAt: job.finishedAt,
+    detailsUrl: job.webPath ? `${origin}${job.webPath}` : "" };
+}
+
+/** A GitLab merge request in the shape `gh pr list --json` gives. */
+export function fromGitLab(mr, origin) {
+  const reviewers = (mr.reviewers?.nodes ?? []).filter(Boolean).map((r) => ({ __typename: "User", login: r.username }));
+  const review = mr.approved ? "APPROVED" : mr.detailedMergeStatus === "REQUESTED_CHANGES" ? "CHANGES_REQUESTED" : reviewers.length ? "REVIEW_REQUIRED" : null;
+  return {
+    number: Number(mr.iid), title: mr.title, url: mr.webUrl, isDraft: mr.draft, createdAt: mr.createdAt, updatedAt: mr.updatedAt,
+    author: mr.author ? { login: mr.author.username, is_bot: false } : null,
+    headRefName: mr.sourceBranch, baseRefName: mr.targetBranch, reviewDecision: review,
+    mergeable: mr.conflicts ? "CONFLICTING" : "MERGEABLE", mergeStateStatus: GL_MERGE[mr.detailedMergeStatus] ?? "",
+    autoMergeRequest: mr.autoMergeEnabled ? {} : null,
+    additions: mr.diffStatsSummary?.additions, deletions: mr.diffStatsSummary?.deletions, changedFiles: mr.diffStatsSummary?.fileCount,
+    reviewRequests: reviewers,
+    statusCheckRollup: (mr.headPipeline?.jobs?.nodes ?? []).filter(Boolean).map((job) => fromJob(job, origin)),
+  };
+}
+
+/** Your merge requests from glab's answer, each once, yours first, marked as GitLab's. Throws
+ *  when the answer has none of the lists. */
+export function parseGitLab(stdout, host) {
+  const body = json(stdout);
+  const me = body?.data?.currentUser;
+  if (!me?.mine && !me?.asked) throw new Error(messages(body)[0] || String(stdout ?? "").trim() || "glab failed without saying why.");
+  const out = new Map();
+  for (const [key, asked] of [["mine", ""], ["asked", "you"]]) {
+    for (const mr of me[key]?.nodes ?? []) {
+      if (!mr?.project?.fullPath || out.has(mr.webUrl)) continue;
+      out.set(mr.webUrl, { ...pullRequest(fromGitLab(mr, `https://${host}`), me.username, mr.project.fullPath, asked), id: `${host}/${mr.project.fullPath}!${mr.iid}`, forge: "gitlab" });
     }
   }
   return [...out.values()];

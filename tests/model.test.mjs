@@ -382,3 +382,29 @@ test("the repositories yours are in, by name", () => {
   const prs = ["zeta/api", "acme/web", "Acme/web", "acme/api"].map((repo, i) => ({ repo, number: i }));
   assert.deepEqual(m.reposOf(prs), ["acme/api", "zeta/api", "acme/web"]);
 });
+
+test("a GitLab merge request reads like a pull request, with its jobs as checks", () => {
+  const job = (name, status, extra = {}) => ({ name, status, allowFailure: false, webPath: `/g/p/-/jobs/${name}`, startedAt: "2026-11-12T10:00:00Z", finishedAt: null, stage: { name: "test" }, ...extra });
+  const mr = (iid, author, jobs, extra = {}) => ({
+    iid: String(iid), title: `MR ${iid}`, webUrl: `https://gl.example/g/p/-/merge_requests/${iid}`, draft: false,
+    createdAt: "2026-11-01T10:00:00Z", updatedAt: "2026-11-12T10:00:00Z", sourceBranch: "feat", targetBranch: "main",
+    approved: false, conflicts: false, detailedMergeStatus: "NOT_APPROVED", autoMergeEnabled: false, author: { username: author },
+    reviewers: { nodes: [{ username: "me" }] }, diffStatsSummary: { additions: 5, deletions: 1, fileCount: 2 },
+    project: { fullPath: "g/p" }, headPipeline: { jobs: { nodes: jobs } }, ...extra,
+  });
+  const body = { data: { currentUser: { username: "me",
+    mine: { nodes: [mr(1, "me", [job("lint", "SUCCESS"), job("flaky", "FAILED", { allowFailure: true })])] },
+    asked: { nodes: [mr(2, "bob", [job("build", "RUNNING")]), mr(1, "me", [])] } } } };
+  const [mine, asked, ...rest] = m.parseGitLab(JSON.stringify(body), "gl.example");
+  assert.equal(rest.length, 0, "a merge request found twice shows once");
+  assert.equal(mine.forge, "gitlab");
+  assert.equal(mine.mine, true);
+  assert.equal(mine.state, "passing", "a job allowed to fail doesn't fail the merge request");
+  assert.equal(mine.checks.find((c) => c.name === "lint").url, "https://gl.example/g/p/-/jobs/lint");
+  assert.equal(asked.requested, true);
+  assert.equal(asked.state, "running");
+  assert.equal(asked.review, "REVIEW_REQUIRED");
+  assert.notEqual(mine.id, asked.id);
+  assert.deepEqual(m.ofForge([mine, { forge: undefined }], "github"), [{ forge: undefined }]);
+  assert.throws(() => m.parseGitLab(JSON.stringify({ errors: [{ message: "401 Unauthorized" }] }), "gl.example"), /401/);
+});

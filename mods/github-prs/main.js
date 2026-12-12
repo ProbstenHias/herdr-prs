@@ -9,6 +9,7 @@ import {
   parseRepo, uniqueRepos, sameRepo, repoKey, configured, shortName, inScope, repoCounts, problems,
   chosenMode, withTeams, modeKey, teamsKey, INTRO_KEY, reposOf,
   BATCH, PARALLEL, findArgs, detailsArgs, parseFound, parseDetails, yours, chunks, pool, tooSlow, cutOff, paced,
+  FORGES, forgeOf, ofForge, gitlabArgs, parseGitLab,
 } from "./model.js";
 import { hasBlock, isHidden, hideTargets, showTargets } from "./sidebar.js";
 
@@ -37,6 +38,9 @@ const SPACE_FOLDERS = 12;
 const EMPTY = { ready: "Every open pull request is a draft", mine: "Nothing of yours is open", review: "Nothing is waiting for review", drafts: "No open drafts" };
 // What "me" lists under, beside the repositories: one search covers every repository.
 const ME = "@me";
+// A GitLab host's merge requests list under "gitlab:<host>", beside ME.
+const GITLAB = "gitlab:";
+const FORGE_NAME = { github: "GitHub", gitlab: "GitLab" };
 const ABOUT = {
   me: "Pull requests you opened or were asked to review, from every repository.",
   repos: "Every open pull request in the repositories you pick.",
@@ -88,6 +92,8 @@ export default class PullRequests extends View {
     // The chosen chip is kept; a new sidebar starts on the first, Ready to review.
     this.filter = store.get("filter", FILTERS[0][0]);
     if (!FILTERS.some(([id]) => id === this.filter)) this.filter = FILTERS[0][0];
+    this.forge = store.get("forge", "all");
+    if (!FORGES.some(([id]) => id === this.forge)) this.forge = "all";
     // "all", or the one repository the list is narrowed to.
     this.scope = store.get("scope", "all");
     this.hovered = null;
@@ -133,7 +139,13 @@ export default class PullRequests extends View {
 
   // What a refresh asks for: the one search, or each repository.
   sources() {
-    return this.mode() === "me" ? [ME] : this.repos();
+    return this.mode() === "me" ? [ME, ...this.gitlabHosts().map((host) => GITLAB + host)] : this.repos();
+  }
+
+  // The GitLab hosts whose merge requests "me" adds, from the layout's `gitlab` prop (one host or a list).
+  gitlabHosts() {
+    const given = this.layoutProps().gitlab;
+    return (Array.isArray(given) ? given : given ? [given] : []).filter((h) => /^[A-Za-z0-9.-]+(:\d+)?$/.test(String(h)));
   }
 
   // The repositories picked. The list lives in Herdr's shared state, so every copy of this block
@@ -146,8 +158,9 @@ export default class PullRequests extends View {
   // requests are in.
   shownRepos() {
     if (this.mode() === "repos") return this.repos();
-    const list = this.lists.get(ME) ?? [];
-    if (this.derived?.list !== list) this.derived = { list, repos: reposOf(list) };
+    const lists = this.sources().map((s) => this.lists.get(s));
+    if (this.derived?.forge !== this.forge || this.derived.lists.some((l, i) => l !== lists[i]) || this.derived.lists.length !== lists.length)
+      this.derived = { lists, forge: this.forge, repos: reposOf(ofForge(lists.flatMap((l) => l ?? []), this.forge)) };
     return this.derived.repos;
   }
 
@@ -208,6 +221,11 @@ export default class PullRequests extends View {
     return sources.flatMap((s) => this.lists.get(s) ?? []);
   }
 
+  // The pull requests of the chosen forge.
+  get visible() {
+    return ofForge(this.prs ?? [], this.forge);
+  }
+
   get error() {
     const sources = this.sources();
     return problems(sources.filter((s) => this.errors.has(s)).map((s) => this.errors.get(s))) || null;
@@ -264,7 +282,8 @@ export default class PullRequests extends View {
     cx.spawn(async (cx) => {
       // The search says who you are in its own answer; a repository's list needs asking.
       if (!this.viewer && sources.some((s) => s !== ME)) this.viewer = await this.whoami();
-      const answers = await Promise.all(sources.map((source) => (source === ME ? this.fetchMine() : this.fetch(source))));
+      const answers = await Promise.all(sources.map((source) => (source === ME ? this.fetchMine()
+        : source.startsWith(GITLAB) ? this.fetchGitLab(source) : this.fetch(source))));
       for (const [source, prs, error] of answers) {
         if (prs) this.lists.set(source, prs);
         if (error) this.errors.set(source, error); else this.errors.delete(source);
@@ -297,13 +316,28 @@ export default class PullRequests extends View {
     }
   }
 
-  // One gh call, timed, that never throws: a program that can't start answers like a failed call.
-  // An answer that came back cut off is asked for once more.
-  async gh(args, timing) {
+  // Your merge requests on one GitLab host, and the ones asking for your review, through glab.
+  async fetchGitLab(source) {
+    const host = source.slice(GITLAB.length);
+    const timing = { ms: 0 };
+    try {
+      const result = await this.gh(gitlabArgs(host), timing, "glab");
+      return [source, parseGitLab(result.stdout, host), null, timing.ms];
+    } catch (error) {
+      const message = String(error?.message ?? error);
+      const hint = /ENOENT|not found|command not found|failed to start/i.test(message) ? "glab isn't installed, or isn't on Herdr's PATH."
+        : /401|unauthori|not logged|token/i.test(message) ? `Run glab auth login --hostname ${host} in a terminal.` : message.split("\n")[0].slice(0, 200);
+      return [source, null, `GitLab (${host}): ${hint}`, timing.ms];
+    }
+  }
+
+  // One gh (or glab) call, timed, that never throws: a program that can't start answers like a
+  // failed call. An answer that came back cut off is asked for once more.
+  async gh(args, timing, command = "gh") {
     const once = async () => {
       const start = Date.now();
       try {
-        return await exec("gh", args, { timeout: 60_000 });
+        return await exec(command, args, { timeout: 60_000 });
       } catch (error) {
         return { code: 1, stdout: "", stderr: String(error?.message ?? error) };
       } finally {
@@ -457,7 +491,8 @@ export default class PullRequests extends View {
   // Each author's picture, downloaded once and kept for later sessions.
   async loadAvatars(cx) {
     const wanted = new Map();
-    for (const pr of this.prs ?? []) if (pr.author && !this.avatars.has(pr.author)) wanted.set(pr.author, pr.bot);
+    // GitLab usernames aren't GitHub logins: those keep their initials.
+    for (const pr of this.prs ?? []) if (pr.author && forgeOf(pr) === "github" && !this.avatars.has(pr.author)) wanted.set(pr.author, pr.bot);
     if (!wanted.size) return;
     for (const login of wanted.keys()) this.avatars.set(login, "loading");
     const dir = `${appHome()}/${AVATARS}`;
@@ -524,6 +559,28 @@ export default class PullRequests extends View {
     store.set("filter", this.filter);
     this.scroll.scroll_to_item(0);
     cx.notify();
+  }
+
+  chooseForge(forge, cx) {
+    this.forge = forge;
+    store.set("forge", forge);
+    this.setScope("all");
+    cx.notify();
+  }
+
+  // GitHub or GitLab, when the sidebar lists both: the same chips as the filters.
+  forgeChips(t) {
+    const prs = this.prs ?? [];
+    return h_flex().h(28).flex_none().min_w(0).px(10).gap(3).items_center().overflow_hidden()
+      .children(FORGES.map(([id, label]) => {
+        const on = this.forge === id;
+        return h_flex().id(`forge-${id}`).flex_none().h(22).px(7).gap(5).rounded(6).items_center()
+          .role("button").aria_selected(on).accessibility_label(label)
+          .cursor_pointer().text_size(10.5).text_color(on ? t.foreground : t.muted)
+          .when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => s.bg(t.hover)))
+          .on_click((_e, cx) => this.chooseForge(id, cx)).child(label)
+          .child(div().text_size(10).font_medium().text_color(t.dim).child(String(ofForge(prs, id).length)));
+      }));
   }
 
   clearSearch(cx) {
@@ -624,7 +681,7 @@ export default class PullRequests extends View {
 
   // The author's round picture, or their initials while it downloads (or if there is none).
   avatar(t, pr, size = 16) {
-    const ready = this.avatars.get(pr.author) === "ready";
+    const ready = forgeOf(pr) === "github" && this.avatars.get(pr.author) === "ready";
     const who = `${pr.author}${pr.bot ? " (bot)" : ""}`;
     return div().id(`avatar-${pr.id}`).size(size).flex_none().rounded_full().overflow_hidden()
       .tooltip(who).accessibility_label(who)
@@ -681,7 +738,7 @@ export default class PullRequests extends View {
     const tip = this.describe(pr, now);
     const stale = isStale(pr, now);
     const link = div().id(`open-${pr.id}`).size(18).flex_none().rounded(4).flex().items_center().justify_center()
-      .role("button").accessibility_label(`Open #${pr.number} on GitHub`).tooltip("Open on GitHub")
+      .role("button").accessibility_label(`Open #${pr.number} on ${FORGE_NAME[forgeOf(pr)]}`).tooltip(`Open on ${FORGE_NAME[forgeOf(pr)]}`)
       .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.raised).text_color(t.foreground))
       .on_click((_e, cx) => { cx.stop_propagation(); this.visit(pr.url, cx); })
       .child(glyph("external", 12));
@@ -699,7 +756,7 @@ export default class PullRequests extends View {
       .child(div().h(18).flex_none().flex().items_center().child(this.stateMark(t, pr.state)))
       .child(v_flex().flex_1().min_w(0).gap(3)
         .child(h_flex().h(18).min_w(0).gap(6).items_center()
-          .child(div().flex_none().text_size(11).text_color(t.dim).child(`${this.prefix(pr)}#${pr.number}`))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(`${this.prefix(pr)}${forgeOf(pr) === "gitlab" ? "!" : "#"}${pr.number}`))
           .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(pr.draft ? t.muted : t.foreground).child(pr.title))
           .when(hovered, (el) => el.child(link))
           .when(!hovered && Boolean(pr.updated), (el) => el.child(div().flex_none().text_size(10.5).text_color(stale ? t.working : t.dim).child(duration(now - pr.updated)))))
@@ -735,7 +792,7 @@ export default class PullRequests extends View {
     const showSkipped = this.skipped.has(pr.id);
     const checks = pr.checks.filter((c) => c.state !== "skip" || showSkipped);
     const footer = h_flex().min_w(0).gap(2).pt(2).items_center()
-      .child(this.textLink(t, `pr-link-${pr.id}`, "Open on GitHub", (cx) => this.visit(pr.url, cx)))
+      .child(this.textLink(t, `pr-link-${pr.id}`, `Open on ${FORGE_NAME[forgeOf(pr)]}`, (cx) => this.visit(pr.url, cx)))
       .when(pr.checks.length > 0, (el) => el.child(this.textLink(t, `checks-link-${pr.id}`, "All checks", (cx) => this.visit(`${pr.url}/checks`, cx))))
       .when(pr.counts.skip > 0, (el) => el.child(this.textLink(t, `skipped-${pr.id}`,
         showSkipped ? "Hide skipped" : `${pr.counts.skip} skipped`, (cx) => this.toggle(this.skipped, pr.id, cx))));
@@ -800,20 +857,20 @@ export default class PullRequests extends View {
   }
 
   rail(t) {
-    const n = stateCounts(sections(this.prs ?? [], "", this.filter, this.currentScope()).flatMap((s) => s.prs));
+    const n = stateCounts(sections(this.visible, "", this.filter, this.currentScope()).flatMap((s) => s.prs));
     const title = this.title();
     const item = (state, word) => n[state] ? v_flex().id(`rail-${state}`).flex_none().items_center().gap(3).py(4)
       .tooltip(`${n[state]} ${word}`).accessibility_label(`${n[state]} ${word}`)
       .child(this.stateMark(t, state, 15)).child(div().text_size(10.5).text_color(t.muted).child(String(n[state]))) : null;
     return [
-      div().id("rail-repo").mt(4).flex_none().tooltip(`${title}: ${inScope(this.prs ?? [], this.currentScope()).length} open`).child(glyph("pr", 16).text_color(t.accent)),
+      div().id("rail-repo").mt(4).flex_none().tooltip(`${title}: ${inScope(this.visible, this.currentScope()).length} open`).child(glyph("pr", 16).text_color(t.accent)),
       ...[item("failing", "failing"), item("running", "running"), item("passing", "passing")].filter(Boolean),
       this.error ? div().id("rail-error").flex_none().tooltip(this.error).child(glyph("fail", 13).text_color(t.blocked)) : null,
     ].filter(Boolean);
   }
 
   list(t, now) {
-    const groups = sections(this.prs ?? [], this.query, this.filter, this.currentScope());
+    const groups = sections(this.visible, this.query, this.filter, this.currentScope());
     const children = [];
     for (const section of groups) {
       children.push(this.section(t, section));
@@ -826,7 +883,7 @@ export default class PullRequests extends View {
     if (children.length) return children;
     const me = this.mode() === "me";
     // Nothing open at all says so, whichever chip is on: a filter can't be what hid it.
-    const none = Boolean(this.prs) && !inScope(this.prs, this.currentScope()).length;
+    const none = Boolean(this.prs) && !inScope(this.visible, this.currentScope()).length;
     const message = !this.prs ? (this.loading ? "Loading pull requests…" : "")
       : none ? (me ? "Nothing of yours is open, and no review is waiting on you" : "No open pull requests")
       : this.query.trim() ? "No matching pull requests"
@@ -997,7 +1054,7 @@ export default class PullRequests extends View {
     const picked = this.repos();
     const repos = this.shownRepos();
     const scope = this.currentScope(repos);
-    const all = this.prs ?? [];
+    const all = this.visible;
     const scoped = inScope(all, scope);
     // There's a list to show, or the panel is all there is: repositories are the choice, and none are picked.
     const listing = me || picked.length > 0;
@@ -1052,6 +1109,7 @@ export default class PullRequests extends View {
       .when(repos.length > 1, (el) => el.child(this.repoTabs(t, repos, all)))
       .when(this.showIntro(), (el) => el.child(this.intro(t)))
       .child(this.search(t))
+      .when(me && this.gitlabHosts().length > 0, (el) => el.child(this.forgeChips(t)))
       .child(this.chips(t, counts(scoped)))
       .when(Boolean(this.error), (el) => el.child(this.banner(t)))
       .child(v_flex().id("pr-list").flex_1().min_h(0).px(6).pt(2).pb(12).overflow_y_scrollbar().track_scroll(this.scroll)
