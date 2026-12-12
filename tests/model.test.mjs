@@ -418,3 +418,10 @@ test("dependency updates are told apart by author or branch, and can be hidden o
   assert.equal(m.ofUpdates(prs, "only").length, 4);
   assert.equal(m.ofUpdates(prs, "all").length, 5);
 });
+
+test("under Review, failing pull requests come last", () => {
+  const p = (number, state) => ({ number, state, title: "", author: "x", branch: "", base: "", repo: "o/r", draft: false, mine: false, requested: true, updated: number });
+  const prs = [p(1, "failing"), p(2, "passing"), p(3, "running")];
+  assert.deepEqual(m.sections(prs, "", "review").map((s) => s.id), ["running", "passing", "failing"]);
+  assert.deepEqual(m.sections(prs, "", "all").map((s) => s.id), ["failing", "running", "passing"]);
+});

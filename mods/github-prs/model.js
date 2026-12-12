@@ -510,7 +510,9 @@ export function sections(prs, query = "", filter = "all", scope = "all") {
   const keep = FILTER[filter] ?? FILTER.all;
   const shown = inScope(prs, scope).filter((p) => keep(p) && matches(p, words))
     .sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0) || b.number - a.number);
-  return SECTIONS.map((s) => ({ ...s, prs: shown.filter((p) => p.state === s.id) })).filter((s) => s.prs.length);
+  // Reviewing, a pull request whose checks fail isn't ready for you yet: those go last.
+  const order = filter === "review" ? [...SECTIONS.filter((s) => s.id !== "failing"), SECTIONS[0]] : SECTIONS;
+  return order.map((s) => ({ ...s, prs: shown.filter((p) => p.state === s.id) })).filter((s) => s.prs.length);
 }
 
 /** "<1m", "4m", "2h", "3d", "5w". */
