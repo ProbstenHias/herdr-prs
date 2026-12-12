@@ -911,8 +911,10 @@ export default class PullRequests extends View {
     return h_flex().id("repo-tabs").h(28).flex_none().min_w(0).px(8).gap(2).items_end().overflow_x_scroll()
       .role("tab_list").accessibility_label("Repositories")
       .child(tab("scope-all", "All", total, scope === "all", "Every repository", "", (cx) => { this.setScope("all"); cx.notify(); }))
-      .children(repos.map((repo, i) => tab(`scope-${i}`, shortName(repo, repos), tally[repo] ?? 0, sameRepo(scope, repo), repo,
-        this.lists.has(repo) || this.mode() === "me" ? "" : this.errors.get(repo) ?? "", (cx) => this.chooseScope(repo, cx))));
+      // Listing yours, a repository with nothing under the chosen filter has no tab (unless it's the one chosen).
+      .children(repos.map((repo, i) => (this.mode() === "me" && !tally[repo] && !sameRepo(scope, repo) ? null
+        : tab(`scope-${i}`, shortName(repo, repos), tally[repo] ?? 0, sameRepo(scope, repo), repo,
+        this.lists.has(repo) || this.mode() === "me" ? "" : this.errors.get(repo) ?? "", (cx) => this.chooseScope(repo, cx)))).filter(Boolean));
   }
 
   // The first time a sidebar lists yours: what it shows, and the way to the other choice. The
